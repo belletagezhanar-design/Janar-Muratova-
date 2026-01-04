@@ -1,0 +1,562 @@
+# 1) создать next app
+npx create-next-app@latest kasiet --ts --eslint --tailwind --app --src-dir --import-alias "@/*"
+
+cd kasiet
+
+# 2) prisma
+npm i prisma @prisma/client
+npx prisma init
+
+# 3) для валидации входных данных
+npm i zod 
+DATABASE_URL="postgresql://USER:PASSWORD@localhost:5432/kasiet?schema=public"
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum Language {
+  EN
+  RU
+}
+
+enum OrderStatus {
+  PENDING
+  PAID
+  COMPLETED
+  FAILED
+  REFUNDED
+}
+
+enum GroupSize {
+  G10
+  G20
+}
+
+enum GroupDealStatus {
+  WAITING
+  COMPLETED
+  FAILED
+  REFUNDED
+}
+
+model User {
+  id        String   @id @default(cuid())
+  email     String   @unique
+  name      String?
+  createdAt DateTime @default(now())
+
+  groupParticipants GroupParticipant[]
+  eventOrders       EventOrder[]
+}
+
+model Seller {
+  id        String   @id @default(cuid())
+  name      String
+  country   String
+  createdAt DateTime @default(now())
+
+  products Product[]
+}
+
+model Product {
+  id          String   @id @default(cuid())
+  title       String
+  description String
+  country     String
+  category    String
+  priceCents  Int
+  currency    String   @default("USD")
+  imageUrl    String?
+  isCurated   Boolean  @default(true)
+
+  // вручную задаваемые цены
+  group10PriceCents Int?
+  group20PriceCents Int?
+
+  event50PriceCents  Int?
+  event100PriceCents Int?
+  event200PriceCents Int?
+  event300PriceCents Int?
+
+  sellerId   String
+  seller     Seller   @relation(fields: [sellerId], references: [id])
+
+  groupDeals GroupDeal[]
+  createdAt  DateTime @default(now())
+}
+
+model GroupDeal {
+  id          String          @id @default(cuid())
+  productId   String
+  product     Product         @relation(fields: [productId], references: [id])
+
+  groupSize   GroupSize
+  targetCount Int
+  deadlineAt  DateTime
+  status      GroupDealStatus @default(WAITING)
+
+  createdById String?
+  createdBy   User?           @relation(fields: [createdById], references: [id])
+
+  participants GroupParticipant[]
+
+  createdAt DateTime @default(now())
+}
+
+model GroupParticipant {
+  id        String      @id @default(cuid())
+  dealId    String
+  deal      GroupDeal   @relation(fields: [dealId], references: [id])
+
+  userId    String
+  user      User        @relation(fields: [userId], references: [id])
+
+  status    OrderStatus @default(PENDING)
+  paidAt    DateTime?
+
+  // фиксируем цену, чтобы не менялась “задним числом”
+  priceCents Int
+  currency   String     @default("USD")
+
+  createdAt DateTime @default(now())
+
+  @@unique([dealId, userId])
+}
+
+model EventOrder {
+  id         String      @id @default(cuid())
+  userId     String
+  user       User        @relation(fields: [userId], references: [id])
+
+  productId  String
+  product    Product     @relation(fields: [productId], references: [id])
+
+  quantity   Int
+  unitPriceCents Int
+  currency   String      @default("USD")
+
+  status     OrderStatus @default(PENDING)
+  eventDate  DateTime?
+  deliveryCountry String?
+  specialRequests String?
+
+  createdAt DateTime @default(now())
+}npx prisma migrate dev --name init
+import { PrismaClient } from "@prisma/client";
+
+const globalForPrisma = globalThis as unknown as { prisma?: PrismaClient };
+
+export const prisma =
+  globalForPrisma.prisma ??
+  new PrismaClient({
+    log: ["error", "warn"],
+  });
+
+if (process.env.NODE_ENV !== "production") globalForPrisma.prisma = prisma;
+import { prisma } from "../src/lib/prisma";
+
+async function main() {
+  const seller = await prisma.seller.upsert({
+    where: { id: "seller_kasiet_demo" },
+    update: {},
+    create: {
+      id: "seller_kasiet_demo",
+      name: "Kasiet Curator Studio",
+      country: "Kazakhstan",
+    },
+  });
+
+  await prisma.product.createMany({
+    data: [
+      {
+        title: "Nomad Ring — Sacred Spiral",
+        description: "Handcrafted ring inspired by Turkic ornament meaning of protection.",
+        country: "Kazakhstan",
+        category: "Jewelry",
+        priceCents: 12000,
+        currency: "USD",
+        imageUrl: "/charyn-hero.jpg",
+        isCurated: true,
+        group10PriceCents: 9900,
+        group20PriceCents: 8900,
+        event50PriceCents: 8500,
+        event100PriceCents: 8000,
+        event200PriceCents: 7600,
+        event300PriceCents: 7200,
+        sellerId: seller.id,
+      },
+      {
+        title: "Nomad Textile — Steppe Warmth",
+        description: "Premium textile with modern nomad pattern.",
+        country: "Kyrgyzstan",
+        category: "Home & Textile",
+        priceCents: 18000,
+        currency: "USD",
+        imageUrl: "/charyn-hero.jpg",
+        isCurated: true,
+        group10PriceCents: 15900,
+        group20PriceCents: 14900,
+        event50PriceCents: 14000,
+        event100PriceCents: 13500,
+        event200PriceCents: 13000,
+        event300PriceCents: 12500,
+        sellerId: seller.id,
+      },
+    ],
+  });
+}
+
+main()
+  .then(() => console.log("Seed OK"))
+  .catch((e) => {
+    console.error(e);
+    process.exit(1);
+  })
+  .finally(async () => prisma.$disconnect());
+{
+  "prisma": { "seed": "ts-node prisma/seed.ts" }
+}npm i -D ts-node
+npx prisma db seed
+import { prisma } from "@/lib/prisma";
+
+export async function GET() {
+  const products = await prisma.product.findMany({
+    where: { isCurated: true },
+    orderBy: { createdAt: "desc" },
+    include: { seller: true },
+  });
+  return Response.json({ products });
+}
+import { prisma } from "@/lib/prisma";
+import { z } from "zod";
+
+const bodySchema = z.object({
+  productId: z.string(),
+  groupSize: z.enum(["G10", "G20"]),
+  deadlineHours: z.number().min(1).max(168).default(72),
+  // в MVP userId передаем вручную (позже подключим auth)
+  userId: z.string().optional(),
+});
+
+export async function POST(req: Request) {
+  const body = bodySchema.parse(await req.json());
+
+  const product = await prisma.product.findUnique({ where: { id: body.productId } });
+  if (!product) return new Response("Product not found", { status: 404 });
+
+  const targetCount = body.groupSize === "G10" ? 10 : 20;
+  const priceCents =
+    body.groupSize === "G10" ? product.group10PriceCents : product.group20PriceCents;
+
+  if (!priceCents) return new Response("Group price not configured", { status: 400 });
+
+  const deadlineAt = new Date(Date.now() + body.deadlineHours * 60 * 60 * 1000);
+
+  const deal = await prisma.groupDeal.create({
+    data: {
+      productId: product.id,
+      groupSize: body.groupSize,
+      targetCount,
+      deadlineAt,
+      createdById: body.userId,
+    },
+  });
+
+  return Response.json({ deal });
+}import { prisma } from "@/lib/prisma";
+import { z } from "zod";
+
+const schema = z.object({
+  dealId: z.string(),
+  userId: z.string(), // позже auth
+});
+
+export async function POST(req: Request) {
+  const { dealId, userId } = schema.parse(await req.json());
+
+  const deal = await prisma.groupDeal.findUnique({
+    where: { id: dealId },
+    include: { product: true, participants: true },
+  });
+  if (!deal) return new Response("Deal not found", { status: 404 });
+  if (deal.status !== "WAITING") return new Response("Deal not active", { status: 400 });
+  if (deal.deadlineAt.getTime() < Date.now()) return new Response("Deal expired", { status: 400 });
+
+  const priceCents = deal.groupSize === "G10" ? deal.product.group10PriceCents : deal.product.group20PriceCents;
+  if (!priceCents) return new Response("Group price not configured", { status: 400 });
+
+  // создаем/обновляем участника
+  const participant = await prisma.groupParticipant.upsert({
+    where: { dealId_userId: { dealId, userId } },
+    update: { status: "PAID", paidAt: new Date() },
+    create: {
+      dealId,
+      userId,
+      status: "PAID",
+      paidAt: new Date(),
+      priceCents,
+      currency: deal.product.currency,
+    },
+  });
+
+  // проверяем: все оплатили?
+  const updated = await prisma.groupDeal.findUnique({
+    where: { id: dealId },
+    include: { participants: true },
+  });
+
+  const paidCount = updated?.participants.filter(p => p.status === "PAID").length ?? 0;
+
+  if (paidCount >= (updated?.targetCount ?? 0)) {
+    await prisma.groupDeal.update({
+      where: { id: dealId },
+      data: { status: "COMPLETED" },
+    });
+  }
+
+  return Response.json({ participant, paidCount, targetCount: updated?.targetCount });
+}
+import { prisma } from "@/lib/prisma";
+import { z } from "zod";
+
+const schema = z.object({
+  userId: z.string(),
+  productId: z.string(),
+  quantity: z.number().min(50),
+  eventDate: z.string().optional(),
+  deliveryCountry: z.string().optional(),
+  specialRequests: z.string().optional(),
+});
+
+function pickUnitPrice(product: any, qty: number) {
+  if (qty >= 300 && product.event300PriceCents) return product.event300PriceCents;
+  if (qty >= 200 && product.event200PriceCents) return product.event200PriceCents;
+  if (qty >= 100 && product.event100PriceCents) return product.event100PriceCents;
+  if (qty >= 50 && product.event50PriceCents) return product.event50PriceCents;
+  return null;
+}
+
+export async function POST(req: Request) {
+  const body = schema.parse(await req.json());
+
+  const product = await prisma.product.findUnique({ where: { id: body.productId } });
+  if (!product) return new Response("Product not found", { status: 404 });
+
+  const unitPriceCents = pickUnitPrice(product, body.quantity);
+  if (!unitPriceCents) return new Response("Event price not configured for this quantity", { status: 400 });
+
+  const order = await prisma.eventOrder.create({
+    data: {
+      userId: body.userId,
+      productId: product.id,
+      quantity: body.quantity,
+      unitPriceCents,
+      currency: product.currency,
+      status: "PENDING",
+      eventDate: body.eventDate ? new Date(body.eventDate) : null,
+      deliveryCountry: body.deliveryCountry,
+      specialRequests: body.specialRequests,
+    },
+  });
+
+  return Response.json({ order });
+}
+import Link from "next/link";
+
+export default function HomePage() {
+  return (
+    <main className="min-h-screen">
+      <header className="fixed top-0 left-0 right-0 z-50 backdrop-blur bg-black/20">
+        <div className="mx-auto max-w-6xl px-4 py-3 flex items-center justify-between text-white">
+          <div className="font-semibold tracking-wide">KASIET</div>
+          <nav className="flex gap-6 text-sm">
+            <Link href="/marketplace">Marketplace</Link>
+            <Link href="/collections">Collections</Link>
+            <Link href="/makers">Makers</Link>
+            <Link href="/for-makers">For Makers</Link>
+          </nav>
+          <div className="text-sm opacity-90">EN | RU</div>
+        </div>
+      </header>
+
+      <section className="relative h-[92vh]">
+        <div
+          className="absolute inset-0 bg-cover bg-center"
+          style={{ backgroundImage: "url(/charyn-hero.jpg)" }}
+        />
+        <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-black/30 to-black/10" />
+
+        <div className="relative mx-auto max-w-6xl px-4 pt-32 text-white">
+          <div className="max-w-2xl">
+            <div className="text-xs tracking-[0.35em] uppercase opacity-90">
+              Warm Nomad Luxury • Imperial Epic
+            </div>
+
+            <h1 className="mt-4 text-5xl md:text-6xl font-semibold leading-tight">
+              KASIET
+            </h1>
+
+            <p className="mt-4 text-lg md:text-xl opacity-95">
+              The Living Heritage of the Turkic World
+              <span className="block mt-1 opacity-85">
+                Живое наследие тюркского мира
+              </span>
+            </p>
+
+            <div className="mt-8 flex gap-3">
+              <Link
+                href="/marketplace"
+                className="rounded-2xl bg-white text-black px-5 py-3 text-sm font-medium hover:bg-white/90"
+              >
+                Explore Marketplace
+              </Link>
+              <Link
+                href="/for-makers"
+                className="rounded-2xl border border-white/60 text-white px-5 py-3 text-sm font-medium hover:bg-white/10"
+              >
+                Become a Maker
+              </Link>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section className="mx-auto max-w-6xl px-4 py-14">
+        <h2 className="text-2xl font-semibold">Curated Collections</h2>
+        <p className="mt-2 text-sm text-neutral-600">
+          Not a bazaar. A curated civilization.
+        </p>
+
+        <div className="mt-6 grid md:grid-cols-2 gap-4">
+          {[
+            { title: "Nomad Luxury", desc: "Warm heritage, modern form." },
+            { title: "Imperial Heritage", desc: "Power in craft and symbol." },
+            { title: "Sacred Symbols", desc: "Meaning, protection, intent." },
+            { title: "Modern Steppe", desc: "Minimalism with roots." },
+          ].map((c) => (
+            <div key={c.title} className="rounded-3xl border p-6 hover:shadow-sm transition">
+              <div className="text-lg font-semibold">{c.title}</div>
+              <div className="mt-2 text-sm text-neutral-600">{c.desc}</div>
+            </div>
+          ))}
+        </div>
+      </section>
+    </main>
+  );
+}type Product = {
+  id: string;
+  title: string;
+  country: string;
+  category: string;
+  priceCents: number;
+  currency: string;
+  imageUrl?: string | null;
+  seller: { name: string };
+  group10PriceCents?: number | null;
+  group20PriceCents?: number | null;
+  event50PriceCents?: number | null;
+};
+
+function money(cents: number, currency: string) {
+  return new Intl.NumberFormat("en-US", { style: "currency", currency }).format(cents / 100);
+}
+
+export default async function MarketplacePage() {
+  const res = await fetch(`${process.env.NEXT_PUBLIC_BASE_URL ?? ""}/api/products`, { cache: "no-store" });
+  const data = await res.json();
+  const products: Product[] = data.products;
+
+  return (
+    <main className="mx-auto max-w-6xl px-4 py-10">
+      <h1 className="text-3xl font-semibold">Marketplace</h1>
+      <p className="mt-2 text-sm text-neutral-600">
+        Curated makers of the Turkic world.
+      </p>
+
+      <div className="mt-8 grid sm:grid-cols-2 lg:grid-cols-3 gap-5">
+        {products.map((p) => (
+          <a key={p.id} href={`/product/${p.id}`} className="rounded-3xl border overflow-hidden hover:shadow-sm transition">
+            <div className="h-44 bg-neutral-100 bg-cover bg-center" style={{ backgroundImage: `url(${p.imageUrl ?? "/charyn-hero.jpg"})` }} />
+            <div className="p-5">
+              <div className="text-sm text-neutral-500">{p.country} • {p.category}</div>
+              <div className="mt-1 font-semibold">{p.title}</div>
+              <div className="mt-3">{money(p.priceCents, p.currency)}</div>
+              <div className="mt-3 flex gap-2 flex-wrap">
+                {p.group10PriceCents ? <span className="text-xs rounded-full border px-2 py-1">Group</span> : null}
+                {p.event50PriceCents ? <span className="text-xs rounded-full border px-2 py-1">Event</span> : null}
+              </div>
+              <div className="mt-3 text-xs text-neutral-500">Maker: {p.seller.name}</div>
+            </div>
+          </a>
+        ))}
+      </div>
+    </main>
+  );
+}NEXT_PUBLIC_BASE_URL="http://localhost:3000"
+import { prisma } from "@/lib/prisma";
+
+function money(cents: number, currency: string) {
+  return new Intl.NumberFormat("en-US", { style: "currency", currency }).format(cents / 100);
+}
+
+export default async function ProductPage({ params }: { params: { id: string } }) {
+  const product = await prisma.product.findUnique({
+    where: { id: params.id },
+    include: { seller: true },
+  });
+  if (!product) return <div className="p-10">Product not found</div>;
+
+  return (
+    <main className="mx-auto max-w-6xl px-4 py-10">
+      <div className="grid lg:grid-cols-2 gap-8">
+        <div
+          className="rounded-3xl border h-[420px] bg-cover bg-center"
+          style={{ backgroundImage: `url(${product.imageUrl ?? "/charyn-hero.jpg"})` }}
+        />
+
+        <div>
+          <div className="text-sm text-neutral-500">{product.country} • {product.category}</div>
+          <h1 className="mt-2 text-3xl font-semibold">{product.title}</h1>
+          <p className="mt-3 text-neutral-700">{product.description}</p>
+
+          <div className="mt-6 text-2xl font-semibold">
+            {money(product.priceCents, product.currency)}
+          </div>
+
+          <div className="mt-3 text-sm text-neutral-500">
+            Maker: {product.seller.name}
+          </div>
+
+          <div className="mt-8 flex gap-3 flex-wrap">
+            <button className="rounded-2xl bg-black text-white px-5 py-3 text-sm">
+              Buy Now
+            </button>
+
+            {product.group10PriceCents || product.group20PriceCents ? (
+              <a
+                href={`/product/${product.id}/group`}
+                className="rounded-2xl border px-5 py-3 text-sm"
+              >
+                Buy with Friends
+              </a>
+            ) : null}
+
+            {product.event50PriceCents ? (
+              <a
+                href={`/product/${product.id}/event`}
+                className="rounded-2xl border px-5 py-3 text-sm"
+              >
+                Buy for Event
+              </a>
+            ) : null}
+          </div>
+        </div>
+      </div>
+    </main>
+  );
+}npm run dev
